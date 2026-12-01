@@ -55,6 +55,7 @@ function shadow_digest_schema_node_is_article( $type ): bool {
  * @param mixed                $jsonld Rank Math JsonLD instance (unused).
  * @return array<string, mixed>
  */
+if ( ! function_exists( 'shadow_digest_rank_math_json_ld' ) ) :
 function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 	// Rank Math may run this filter before the global $post is set; fall back to the
 	// queried object ID that the main query (or Rank Math) already resolved.
@@ -228,6 +229,7 @@ function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 	return $data;
 }
 add_filter( 'rank_math/json_ld', 'shadow_digest_rank_math_json_ld', 999, 2 );
+endif;
 
 /**
  * Convert podcast duration (mm:ss or hh:mm:ss) to ISO-8601 duration for VideoObject.
