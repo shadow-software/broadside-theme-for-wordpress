@@ -4,10 +4,9 @@
  *
  * Episodes are ordinary posts that carry `podcast_audio_url` (and optional
  * `podcast_media_id` / `podcast_bytes` / `podcast_duration`) post meta — written
- * by the n8n Cannabis Digest and Marksman Digest podcast generators. Phase 2
- * (issue #26) also writes video companions:
- * `podcast_video_url` / `podcast_video_media_id` / `podcast_video_bytes` /
- * `podcast_youtube_url`.
+ * by the n8n Cannabis Digest and Marksman Digest podcast generators. Legacy
+ * video companions (`podcast_video_url` / YouTube) remain registered for REST
+ * but only render when Customizer “Show episode video when present” is on.
  *
  * This file:
  *
@@ -368,16 +367,22 @@ function shadow_digest_podcast_player_content( string $content ): string {
 		$audio = '';
 	}
 
-	$video = (string) get_post_meta( $post_id, SHADOW_DIGEST_PODCAST_META_VIDEO_URL, true );
-	if ( '' !== $video && ! wp_http_validate_url( $video ) ) {
-		$video = '';
-	}
+	$show_video = (bool) shadow_digest_get( 'shadow_digest_podcast_show_video' );
 
-	// Prefer hosted MP4; optional YouTube is a text link only (no oEmbed — keep
-	// the content filter free of network side-effects).
-	$youtube = (string) get_post_meta( $post_id, SHADOW_DIGEST_PODCAST_META_YOUTUBE_URL, true );
-	if ( '' !== $youtube && ! wp_http_validate_url( $youtube ) ) {
-		$youtube = '';
+	$video = '';
+	$youtube = '';
+	if ( $show_video ) {
+		$video = (string) get_post_meta( $post_id, SHADOW_DIGEST_PODCAST_META_VIDEO_URL, true );
+		if ( '' !== $video && ! wp_http_validate_url( $video ) ) {
+			$video = '';
+		}
+
+		// Prefer hosted MP4; optional YouTube is a text link only (no oEmbed — keep
+		// the content filter free of network side-effects).
+		$youtube = (string) get_post_meta( $post_id, SHADOW_DIGEST_PODCAST_META_YOUTUBE_URL, true );
+		if ( '' !== $youtube && ! wp_http_validate_url( $youtube ) ) {
+			$youtube = '';
+		}
 	}
 
 	if ( '' === $audio && '' === $video ) {
@@ -389,28 +394,45 @@ function shadow_digest_podcast_player_content( string $content ): string {
 		return $content;
 	}
 
-	// Section structure (keyword clarity + scan hierarchy):
-	// Listen to the podcast → <audio>
-	// Watch the video      → <video>
-	// Optional YouTube follows video.
-	$player = '<figure class="digest-podcast">';
+	$duration_raw = (string) get_post_meta( $post_id, SHADOW_DIGEST_PODCAST_META_DURATION, true );
+	$duration_label = '';
+	if ( '' !== $duration_raw ) {
+		$duration_label = ctype_digit( $duration_raw )
+			? shadow_digest_podcast_format_duration( (int) $duration_raw )
+			: $duration_raw;
+	}
+
+	// Audio-first card: label + optional duration chip, then native controls.
+	// Video/YouTube only when Customizer “Show episode video” is on.
+	$mods = array( 'digest-podcast' );
+	if ( '' !== $audio && '' === $video ) {
+		$mods[] = 'digest-podcast--audio-only';
+	}
+	$player = '<figure class="' . esc_attr( implode( ' ', $mods ) ) . '">';
 
 	if ( '' !== $audio ) {
+		$player .= '<div class="digest-podcast__head">';
 		$player .= '<figcaption class="digest-podcast__label digest-podcast__label--audio">';
 		$player .= esc_html__( 'Listen to the podcast', 'broadside' );
 		$player .= '</figcaption>';
+		if ( '' !== $duration_label ) {
+			$player .= '<span class="digest-podcast__duration">' . esc_html( $duration_label ) . '</span>';
+		}
+		$player .= '</div>';
 		$player .= '<audio class="digest-podcast__player" controls preload="metadata" src="' . esc_url( $audio ) . '">';
 		$player .= esc_html__( 'Your browser does not support the audio element.', 'broadside' );
 		$player .= '</audio>';
 	}
 
 	if ( '' !== $video ) {
+		$player .= '<div class="digest-podcast__video-block" data-digest-podcast-video>';
 		$player .= '<figcaption class="digest-podcast__label digest-podcast__label--video">';
 		$player .= esc_html__( 'Watch the video', 'broadside' );
 		$player .= '</figcaption>';
 		$player .= '<video class="digest-podcast__video" controls playsinline preload="metadata" src="' . esc_url( $video ) . '">';
 		$player .= esc_html__( 'Your browser does not support the video element.', 'broadside' );
 		$player .= '</video>';
+		$player .= '</div>';
 	}
 
 	if ( '' !== $youtube ) {

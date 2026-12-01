@@ -114,6 +114,19 @@ function shadow_digest_enqueue_assets(): void {
 	wp_enqueue_style( 'broadside' );
 
 	/*
+	 * Hide broken featured images + failed episode video shells. Small, no deps;
+	 * ships on every front request because archive grids and related rails also
+	 * render thumbnails that 404 after upload restores.
+	 */
+	wp_enqueue_script(
+		'broadside-media-polish',
+		SHADOW_DIGEST_URL . 'assets/js/media-polish.js',
+		array(),
+		SHADOW_DIGEST_VERSION,
+		true
+	);
+
+	/*
 	 * The newsletter form's progressive enhancement. Loaded only when
 	 * shadow_digest_newsletter() will actually render a <form> — same two settings
 	 * it checks, so the asset never ships on a request that has nothing to enhance.

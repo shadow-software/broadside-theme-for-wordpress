@@ -3408,9 +3408,51 @@ body:is(.woocommerce, .woocommerce-page) :is(input, textarea, select):focus,
 
 .digest-podcast {
 	margin: 0 0 1.75rem;
-	padding: 1rem 1.15rem;
-	border: 1px solid color-mix(in srgb, var(--digest-ink, #1c1a17) 18%, transparent);
-	background: color-mix(in srgb, var(--digest-paper-shade, #e7dfce) 55%, var(--digest-paper, #f4efe4));
+	padding: 1.05rem 1.2rem 1.15rem;
+	border: 1px solid color-mix(in srgb, var(--digest-ink, #1c1a17) 14%, transparent);
+	border-left: 3px solid var(--digest-accent, #8b6914);
+	background:
+		linear-gradient(
+			165deg,
+			color-mix(in srgb, var(--digest-paper-shade, #e7dfce) 70%, transparent) 0%,
+			color-mix(in srgb, var(--digest-paper, #f4efe4) 92%, var(--digest-ink, #1c1a17) 4%) 100%
+		);
+	box-shadow: 0 1px 0 color-mix(in srgb, var(--digest-ink, #1c1a17) 6%, transparent);
+}
+
+.digest-podcast__head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0.75rem;
+	margin: 0 0 0.65rem;
+}
+
+.digest-podcast__head .digest-podcast__label {
+	margin: 0;
+}
+
+.digest-podcast__duration {
+	flex-shrink: 0;
+	font-family: var(--digest-font-ui, inherit);
+	font-size: 0.7rem;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: color-mix(in srgb, var(--digest-ink, #1c1a17) 62%, transparent);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Collapse broken featured images without leaving an empty hero pocket. */
+.digest-media--broken,
+.digest-media-host--empty {
+	display: none !important;
+}
+
+.digest-article__header.digest-hero--no-image,
+.digest-lead__hero.digest-hero--no-image {
+	min-height: 0;
+	padding-block: 0;
 }
 
 /*
@@ -3461,8 +3503,14 @@ body:is(.woocommerce, .woocommerce-page) :is(input, textarea, select):focus,
 .digest-podcast__player {
 	display: block;
 	width: 100%;
-	height: 2.5rem;
-	margin: 0 0 0.25rem;
+	height: 2.75rem;
+	margin: 0;
+	border-radius: 2px;
+	accent-color: var(--digest-accent, #8b6914);
+}
+
+.digest-podcast__player::-webkit-media-controls-panel {
+	background: color-mix(in srgb, var(--digest-paper, #f4efe4) 88%, var(--digest-ink, #1c1a17) 8%);
 }
 
 .digest-podcast__youtube {

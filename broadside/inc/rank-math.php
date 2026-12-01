@@ -104,7 +104,53 @@ function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 		$permalink = (string) get_permalink( $post );
 	}
 
-	$video_url = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_VIDEO_URL, true );
+	$audio_url = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_URL, true );
+	$duration  = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_DURATION, true );
+	$iso_dur   = ( '' !== $duration && preg_match( '/^\d+:\d{2}(:\d{2})?$/', $duration ) )
+		? shadow_digest_podcast_duration_to_iso8601( $duration )
+		: '';
+
+	if ( '' !== $audio_url && wp_http_validate_url( $audio_url ) ) {
+		$audio_id   = $permalink . '#episode-audio';
+		$audio_node = array(
+			'@type'       => 'AudioObject',
+			'@id'         => $audio_id,
+			'name'        => shadow_digest_plain_text( get_the_title( $post ) ),
+			'description' => shadow_digest_plain_text( get_the_excerpt( $post ) ),
+			'uploadDate'  => (string) get_the_date( DATE_W3C, $post ),
+			'contentUrl'  => esc_url_raw( $audio_url ),
+			'encodingFormat' => 'audio/mpeg',
+			'inLanguage'  => get_bloginfo( 'language' ),
+		);
+		if ( '' !== $iso_dur ) {
+			$audio_node['duration'] = $iso_dur;
+		}
+
+		if ( $uses_graph ) {
+			$data['@graph'][] = $audio_node;
+			$link_targets     = &$data['@graph'];
+		} else {
+			$data['digest-episode-audio'] = $audio_node;
+			$link_targets                 = &$data;
+		}
+
+		if ( '' !== $article_id ) {
+			foreach ( $link_targets as $index => $node ) {
+				if ( ! is_array( $node ) ) {
+					continue;
+				}
+				if ( ( $node['@id'] ?? '' ) === $article_id || 'NewsArticle' === ( $node['@type'] ?? '' ) ) {
+					$link_targets[ $index ]['audio'] = array( '@id' => $audio_id );
+					break;
+				}
+			}
+		}
+	}
+
+	$show_video = (bool) shadow_digest_get( 'shadow_digest_podcast_show_video' );
+	$video_url  = $show_video
+		? (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_VIDEO_URL, true )
+		: '';
 	if ( '' !== $video_url && wp_http_validate_url( $video_url ) ) {
 		$video_id   = $permalink . '#episode-video';
 		$video_node = array(
@@ -125,9 +171,8 @@ function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 			}
 		}
 
-		$duration = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_DURATION, true );
-		if ( '' !== $duration && preg_match( '/^\d+:\d{2}(:\d{2})?$/', $duration ) ) {
-			$video_node['duration'] = shadow_digest_podcast_duration_to_iso8601( $duration );
+		if ( '' !== $iso_dur ) {
+			$video_node['duration'] = $iso_dur;
 		}
 
 		if ( $uses_graph ) {
