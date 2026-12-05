@@ -85,7 +85,18 @@ function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 			continue;
 		}
 
-		if ( shadow_digest_schema_node_is_article( $node['@type'] ?? '' ) ) {
+		// Rank Math Free sometimes emits an empty string (or empty array) @type on
+		// the rich-snippet entity while still filling headline/dates.
+		$type_raw   = $node['@type'] ?? '';
+		$type_empty = ( '' === $type_raw || null === $type_raw || false === $type_raw
+			|| ( is_array( $type_raw ) && array() === $type_raw ) );
+		$looks_like_article = ! empty( $node['headline'] ) || ! empty( $node['datePublished'] )
+			|| ( is_string( $key ) && in_array( $key, array( 'richSnippet', 'NewsArticle', 'Article', 'blogPosting' ), true ) );
+		$is_article = shadow_digest_schema_node_is_article( $type_raw )
+			|| 'NewsArticle' === $type_raw
+			|| ( $type_empty && $looks_like_article );
+
+		if ( $is_article ) {
 			$targets[ $key ]['@type'] = 'NewsArticle';
 			$article_id               = (string) ( $node['@id'] ?? ( '' !== $permalink ? $permalink . '#article' : '' ) );
 		}
@@ -97,21 +108,22 @@ function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 		$data = $targets;
 	}
 
-	if ( ! $post instanceof WP_Post || 'post' !== $post->post_type ) {
-		return $data;
+	// Identity enrichment runs on every view (homepage included). Episode media
+	// nodes stay post-only further below.
+	$audio_url = '';
+	$iso_dur   = '';
+	if ( $post instanceof WP_Post && 'post' === $post->post_type ) {
+		if ( '' === $permalink ) {
+			$permalink = (string) get_permalink( $post );
+		}
+		$audio_url = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_URL, true );
+		$duration  = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_DURATION, true );
+		$iso_dur   = ( '' !== $duration && preg_match( '/^\d+:\d{2}(:\d{2})?$/', $duration ) )
+			? shadow_digest_podcast_duration_to_iso8601( $duration )
+			: '';
 	}
 
-	if ( '' === $permalink ) {
-		$permalink = (string) get_permalink( $post );
-	}
-
-	$audio_url = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_URL, true );
-	$duration  = (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_DURATION, true );
-	$iso_dur   = ( '' !== $duration && preg_match( '/^\d+:\d{2}(:\d{2})?$/', $duration ) )
-		? shadow_digest_podcast_duration_to_iso8601( $duration )
-		: '';
-
-	if ( '' !== $audio_url && wp_http_validate_url( $audio_url ) ) {
+	if ( $post instanceof WP_Post && 'post' === $post->post_type && '' !== $audio_url && wp_http_validate_url( $audio_url ) ) {
 		$audio_id   = $permalink . '#episode-audio';
 		$audio_node = array(
 			'@type'       => 'AudioObject',
@@ -148,8 +160,10 @@ function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 		}
 	}
 
-	$show_video = (bool) shadow_digest_get( 'shadow_digest_podcast_show_video' );
-	$video_url  = $show_video
+	$show_video = ( $post instanceof WP_Post && 'post' === $post->post_type )
+		? (bool) shadow_digest_get( 'shadow_digest_podcast_show_video' )
+		: false;
+	$video_url  = ( $show_video && $post instanceof WP_Post )
 		? (string) get_post_meta( $post->ID, SHADOW_DIGEST_PODCAST_META_VIDEO_URL, true )
 		: '';
 	if ( '' !== $video_url && wp_http_validate_url( $video_url ) ) {
@@ -197,33 +211,272 @@ function shadow_digest_rank_math_json_ld( array $data, $jsonld ): array {
 		}
 	}
 
-	// Publisher identity (legalName / foundingDate) from theme Customizer — same
-	// data the Digest Publisher Schema mu-plugin used to inject when the hook
-	// lived in mu-plugins; kept here so one callback owns the Rank Math graph.
-	if ( function_exists( 'shadow_digest_publisher_legal' ) && function_exists( 'shadow_digest_founded' ) ) {
-		$legal   = shadow_digest_publisher_legal();
-		$founded = shadow_digest_founded();
-		if ( '' !== $legal || $founded ) {
-			$targets = isset( $data['@graph'] ) && is_array( $data['@graph'] ) ? $data['@graph'] : $data;
-			foreach ( $targets as $key => $node ) {
-				if ( ! is_array( $node ) ) {
-					continue;
-				}
-				$type = $node['@type'] ?? '';
-				if ( ! in_array( $type, array( 'Organization', 'NewsMediaOrganization', 'Publisher' ), true ) ) {
-					continue;
-				}
-				if ( '' !== $legal ) {
-					$targets[ $key ]['legalName'] = $legal;
-				}
-				if ( $founded ) {
-					$targets[ $key ]['foundingDate'] = (string) $founded;
-				}
-			}
-			if ( isset( $data['@graph'] ) ) {
-				$data['@graph'] = $targets;
+	// Publisher + WebSite identity for AI citation / Google publisher signals.
+	// Rank Math often emits a bare Organization name; we fill the rest from
+	// theme mods + Rank Math titles options without inventing a second graph.
+	$home_url = home_url( '/' );
+	$org_id   = untrailingslashit( $home_url ) . '/#organization';
+	$site_id  = untrailingslashit( $home_url ) . '/#website';
+	$series_id = untrailingslashit( $home_url ) . '/#podcast';
+
+	$site_name = shadow_digest_plain_text( get_bloginfo( 'name', 'display' ) );
+	$rm_titles = get_option( 'rank-math-options-titles', array() );
+	$rm_titles = is_array( $rm_titles ) ? $rm_titles : array();
+
+	$org_desc = '';
+	if ( ! empty( $rm_titles['organization_description'] ) && is_string( $rm_titles['organization_description'] ) ) {
+		$org_desc = shadow_digest_plain_text( $rm_titles['organization_description'] );
+	}
+	if ( '' === $org_desc ) {
+		$home_desc = isset( $rm_titles['homepage_description'] ) ? (string) $rm_titles['homepage_description'] : '';
+		$org_desc  = shadow_digest_plain_text( $home_desc );
+	}
+
+	$alternate = '';
+	if ( ! empty( $rm_titles['website_alternate_name'] ) && is_string( $rm_titles['website_alternate_name'] ) ) {
+		$alternate = shadow_digest_plain_text( $rm_titles['website_alternate_name'] );
+	}
+	if ( '' === $alternate ) {
+		$alternate = 'The Infamous';
+	}
+
+	$strapline = function_exists( 'shadow_digest_get' )
+		? shadow_digest_plain_text( (string) shadow_digest_get( 'shadow_digest_strapline' ) )
+		: '';
+
+	$legal   = function_exists( 'shadow_digest_publisher_legal' ) ? shadow_digest_publisher_legal() : '';
+	$founded = function_exists( 'shadow_digest_founded' ) ? shadow_digest_founded() : '';
+
+	$same_as = array();
+	foreach ( array( 'social_url_youtube', 'social_url_facebook', 'social_url_twitter', 'social_url_instagram', 'social_url_linkedin' ) as $social_key ) {
+		if ( ! empty( $rm_titles[ $social_key ] ) && is_string( $rm_titles[ $social_key ] ) && wp_http_validate_url( $rm_titles[ $social_key ] ) ) {
+			$same_as[] = esc_url_raw( $rm_titles[ $social_key ] );
+		}
+	}
+	if ( function_exists( 'shadow_digest_get' ) ) {
+		$pod_dir = (string) shadow_digest_get( 'shadow_digest_podcast_directory_url' );
+		if ( '' !== $pod_dir && wp_http_validate_url( $pod_dir ) ) {
+			$same_as[] = esc_url_raw( $pod_dir );
+		}
+		$yt = (string) shadow_digest_get( 'shadow_digest_youtube_url' );
+		if ( '' !== $yt && wp_http_validate_url( $yt ) ) {
+			$same_as[] = esc_url_raw( $yt );
+		}
+	}
+	$same_as = array_values( array_unique( $same_as ) );
+
+	$logo_url = '';
+	if ( ! empty( $rm_titles['knowledgegraph_logo'] ) && is_string( $rm_titles['knowledgegraph_logo'] ) ) {
+		$logo_url = esc_url_raw( $rm_titles['knowledgegraph_logo'] );
+	}
+	if ( '' === $logo_url && function_exists( 'shadow_digest_get' ) ) {
+		$pod_img = (string) shadow_digest_get( 'shadow_digest_podcast_image' );
+		if ( '' !== $pod_img && wp_http_validate_url( $pod_img ) ) {
+			$logo_url = esc_url_raw( $pod_img );
+		}
+	}
+	if ( '' === $logo_url ) {
+		$icon_id = (int) get_option( 'site_icon' );
+		if ( $icon_id > 0 ) {
+			$icon = wp_get_attachment_image_url( $icon_id, 'full' );
+			if ( is_string( $icon ) && '' !== $icon ) {
+				$logo_url = esc_url_raw( $icon );
 			}
 		}
+	}
+
+	$targets = isset( $data['@graph'] ) && is_array( $data['@graph'] ) ? $data['@graph'] : $data;
+	if ( ! is_array( $targets ) ) {
+		return $data;
+	}
+
+	$has_org    = false;
+	$has_series = false;
+	foreach ( $targets as $key => $node ) {
+		if ( ! is_array( $node ) ) {
+			continue;
+		}
+
+		$type = $node['@type'] ?? '';
+		$types = is_array( $type ) ? $type : array( $type );
+
+		if ( array_intersect( $types, array( 'Organization', 'NewsMediaOrganization', 'Publisher' ) ) ) {
+			$has_org = true;
+			$targets[ $key ]['@type'] = 'NewsMediaOrganization';
+			$targets[ $key ]['@id']   = $node['@id'] ?? $org_id;
+			$targets[ $key ]['name']  = $site_name;
+			$targets[ $key ]['url']   = untrailingslashit( $home_url );
+			if ( '' !== $alternate ) {
+				$targets[ $key ]['alternateName'] = $alternate;
+			}
+			if ( '' !== $org_desc ) {
+				$targets[ $key ]['description'] = $org_desc;
+			}
+			if ( '' !== $strapline ) {
+				$targets[ $key ]['slogan'] = $strapline;
+			}
+			if ( '' !== $legal ) {
+				$targets[ $key ]['legalName'] = $legal;
+			}
+			if ( $founded ) {
+				$targets[ $key ]['foundingDate'] = (string) $founded;
+			}
+			if ( '' !== $logo_url ) {
+				$targets[ $key ]['logo'] = array(
+					'@type' => 'ImageObject',
+					'@id'   => untrailingslashit( $home_url ) . '/#logo',
+					'url'   => $logo_url,
+				);
+				$targets[ $key ]['image'] = array( '@id' => untrailingslashit( $home_url ) . '/#logo' );
+			}
+			if ( ! empty( $same_as ) ) {
+				$targets[ $key ]['sameAs'] = $same_as;
+			}
+			$targets[ $key ]['publishingPrinciples'] = untrailingslashit( $home_url ) . '/';
+			$targets[ $key ]['brand'] = array(
+				'@type' => 'Brand',
+				'name'  => $alternate,
+			);
+		}
+
+		if ( in_array( 'WebSite', $types, true ) ) {
+			$targets[ $key ]['@id']  = $node['@id'] ?? $site_id;
+			$targets[ $key ]['name'] = $site_name;
+			$targets[ $key ]['url']  = untrailingslashit( $home_url );
+			if ( '' !== $alternate ) {
+				$targets[ $key ]['alternateName'] = $alternate;
+			}
+			if ( '' !== $org_desc ) {
+				$targets[ $key ]['description'] = $org_desc;
+			}
+			$targets[ $key ]['publisher'] = array( '@id' => $org_id );
+			$targets[ $key ]['inLanguage'] = $node['inLanguage'] ?? get_bloginfo( 'language' );
+		}
+
+		if ( array_intersect( $types, array( 'WebPage', 'CollectionPage' ) ) ) {
+			if ( '' !== $org_desc && empty( $node['description'] ) ) {
+				$targets[ $key ]['description'] = $org_desc;
+			}
+			if ( ! empty( $node['name'] ) && is_string( $node['name'] ) ) {
+				// Rank Math sometimes HTML-entities the CollectionPage name (&amp;).
+				$decoded = html_entity_decode( $node['name'], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+				$decoded = html_entity_decode( $decoded, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+				$targets[ $key ]['name'] = shadow_digest_plain_text( $decoded );
+			}
+		}
+
+		if ( in_array( 'PodcastSeries', $types, true ) ) {
+			$has_series = true;
+		}
+
+		$node_type  = $targets[ $key ]['@type'] ?? ( $node['@type'] ?? '' );
+		$type_empty = ( '' === $node_type || null === $node_type || false === $node_type
+			|| ( is_array( $node_type ) && array() === $node_type ) );
+		$looks_like_article = ! empty( $node['headline'] ) || ! empty( $node['datePublished'] )
+			|| ( is_string( $key ) && in_array( $key, array( 'richSnippet', 'NewsArticle', 'Article', 'blogPosting' ), true ) );
+		$is_news = ( 'NewsArticle' === $node_type )
+			|| shadow_digest_schema_node_is_article( $node_type )
+			|| ( $type_empty && $looks_like_article );
+		if ( $is_news ) {
+			$targets[ $key ]['@type'] = 'NewsArticle';
+			if ( empty( $targets[ $key ]['publisher'] ) ) {
+				$targets[ $key ]['publisher'] = array( '@id' => $org_id );
+			}
+			if ( empty( $targets[ $key ]['isPartOf'] ) ) {
+				$targets[ $key ]['isPartOf'] = array( '@id' => $site_id );
+			}
+			if ( empty( $targets[ $key ]['inLanguage'] ) ) {
+				$targets[ $key ]['inLanguage'] = get_bloginfo( 'language' );
+			}
+			// Prefer Rank Math SEO description / OG when the graph still has a raw excerpt.
+			$seo_desc = '';
+			if ( $post instanceof WP_Post ) {
+				$seo_desc = (string) get_post_meta( $post->ID, 'rank_math_description', true );
+				if ( '' === $seo_desc ) {
+					$seo_desc = (string) get_post_meta( $post->ID, 'rank_math_facebook_description', true );
+				}
+			}
+			if ( '' !== $seo_desc ) {
+				$targets[ $key ]['description'] = shadow_digest_plain_text( $seo_desc );
+			}
+		}
+	}
+
+	if ( ! $has_org ) {
+		$org_node = array(
+			'@type' => 'NewsMediaOrganization',
+			'@id'   => $org_id,
+			'name'  => $site_name,
+			'url'   => untrailingslashit( $home_url ),
+		);
+		if ( '' !== $alternate ) {
+			$org_node['alternateName'] = $alternate;
+		}
+		if ( '' !== $org_desc ) {
+			$org_node['description'] = $org_desc;
+		}
+		$targets['publisher'] = $org_node;
+	}
+
+	// PodcastSeries on the homepage + PodcastEpisode on audio posts.
+	$podcast_on = function_exists( 'shadow_digest_get' ) && (bool) shadow_digest_get( 'shadow_digest_podcast_enable' );
+	if ( $podcast_on && ! $has_series && ( is_front_page() || is_home() || ( $post instanceof WP_Post && '' !== $audio_url ) ) ) {
+		$series_name = function_exists( 'shadow_digest_get' ) ? (string) shadow_digest_get( 'shadow_digest_podcast_title' ) : $site_name;
+		$series_sum  = function_exists( 'shadow_digest_get' ) ? (string) shadow_digest_get( 'shadow_digest_podcast_summary' ) : $org_desc;
+		$series_name = shadow_digest_plain_text( '' !== $series_name ? $series_name : $site_name );
+		$series_sum  = shadow_digest_plain_text( '' !== $series_sum ? $series_sum : $org_desc );
+
+		$series = array(
+			'@type'       => 'PodcastSeries',
+			'@id'         => $series_id,
+			'name'        => $series_name,
+			'url'         => home_url( '/feed/podcast/' ),
+			'description' => $series_sum,
+			'inLanguage'  => get_bloginfo( 'language' ),
+			'webFeed'     => home_url( '/feed/podcast/' ),
+			'publisher'   => array( '@id' => $org_id ),
+		);
+		if ( '' !== $logo_url ) {
+			$series['image'] = $logo_url;
+		}
+		// Named key — Rank Math's entity map is associative; numeric pushes break it.
+		$targets['digestPodcastSeries'] = $series;
+		$has_series = true;
+	}
+
+	if ( $podcast_on && $post instanceof WP_Post && '' !== $audio_url && wp_http_validate_url( $audio_url ) ) {
+		$episode = array(
+			'@type'        => 'PodcastEpisode',
+			'@id'          => $permalink . '#podcast-episode',
+			'url'          => $permalink,
+			'name'         => shadow_digest_plain_text( get_the_title( $post ) ),
+			'description'  => shadow_digest_plain_text( get_the_excerpt( $post ) ),
+			'datePublished'=> (string) get_the_date( DATE_W3C, $post ),
+			'inLanguage'   => get_bloginfo( 'language' ),
+			'isPartOf'     => array( '@id' => $series_id ),
+			'associatedMedia' => array(
+				'@type'          => 'MediaObject',
+				'contentUrl'     => esc_url_raw( $audio_url ),
+				'encodingFormat' => 'audio/mpeg',
+			),
+		);
+		if ( '' !== $iso_dur ) {
+			$episode['duration'] = $iso_dur;
+		}
+		if ( has_post_thumbnail( $post ) ) {
+			$image = wp_get_attachment_image_src( (int) get_post_thumbnail_id( $post ), 'full' );
+			if ( is_array( $image ) ) {
+				$episode['image'] = $image[0];
+			}
+		}
+		$targets['digestPodcastEpisode'] = $episode;
+	}
+
+	if ( $uses_graph ) {
+		$data['@graph'] = array_values( $targets );
+	} else {
+		// Keep Rank Math's associative entity map (publisher, website, richSnippet…).
+		$data = $targets;
 	}
 
 	return $data;
